@@ -29,6 +29,7 @@
     <string name="menu_open">Open</string>
     <string name="menu_revert">Revert changes</string>
     <string name="menu_copy">Copy</string>
+    <string name="menu_export">导出</string>
     <string name="menu_paste">Paste</string>
 
     <string name="button_ok">OK</string>
@@ -40,4 +41,28 @@
     <string name="error_title">Error</string>
     <string name="error_message">Error loading note</string>
     <string name="nothing_to_save">There is nothing to save</string>
+
+    <string name="search_hint">搜索标题或内容…</string>
+    <string name="untitled_title">无标题</string>
+    <string name="title_hint">标题</string>
+    <string name="menu_batch_delete">批量删除</string>
+    <string name="menu_delete_selected">删除所选（%1$d 条）</string>
+    <string name="menu_cancel_select">取消</string>
+
+    <!-- 待办状态筛选 -->
+    <string name="filter_all">全部</string>
+    <string name="filter_active">未完成</string>
+    <string name="filter_done">已完成</string>
+
+    <!-- 编辑页待办开关 -->
+    <string name="menu_toggle_done">标记完成</string>
+    <string name="menu_toggle_done_undo">取消完成</string>
+
+    <!-- 导出格式与反馈 -->
+    <string name="menu_export_txt">导出 TXT</string>
+    <string name="menu_export_md">导出 Markdown</string>
+    <string name="export_success">已导出：%1$s</string>
+    <string name="export_fail">导出失败：%1$s</string>
+    <string name="state_done">已完成</string>
+    <string name="state_active">未完成</string>
 </resources>

@@ -23,11 +23,17 @@ import android.content.ClipboardManager;
 import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
+import android.graphics.Paint;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.view.ContextMenu;
 import android.view.Menu;
@@ -36,8 +42,23 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.widget.AdapterView;
+import android.widget.CheckBox;
+import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.SimpleCursorAdapter;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 
 /**
@@ -61,10 +82,58 @@ public class NotesList extends ListActivity {
     private static final String[] PROJECTION = new String[] {
             NotePad.Notes._ID, // 0
             NotePad.Notes.COLUMN_NAME_TITLE, // 1
+            NotePad.Notes.COLUMN_NAME_MODIFICATION_DATE, // 2
+            NotePad.Notes.COLUMN_NAME_DONE, // 3
+            NotePad.Notes.COLUMN_NAME_NOTE, // 4
     };
 
     /** The index of the title column */
     private static final int COLUMN_INDEX_TITLE = 1;
+
+    /** The index of the modification (timestamp) column */
+    private static final int COLUMN_INDEX_MODIFIED = 2;
+
+    /** The index of the to-do flag column */
+    private static final int COLUMN_INDEX_DONE = 3;
+
+    /** The index of the note content column (used for the list summary) */
+    private static final int COLUMN_INDEX_NOTE = 4;
+
+    /** Request code for the system "create document" dialog used by export */
+    private static final int REQUEST_EXPORT = 100;
+
+    /** The note being exported, kept until the system file picker returns */
+    private Uri mExportNoteUri;
+
+    /** The proposed file name (without extension) for the pending export. */
+    private String mExportFileName;
+
+    /** Formats the raw long timestamp into a readable date/time string. */
+    private final SimpleDateFormat mDateFormat =
+            new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault());
+
+    /** The adapter backing the note list; re-queried when the search text changes. */
+    private SimpleCursorAdapter mAdapter;
+
+    /** The search box at the top of the list. */
+    private EditText mSearchInput;
+
+    /** Whether the list is in multi-select mode for batch deletion. */
+    private boolean mSelectMode = false;
+
+    /** The note IDs currently checked in multi-select mode. */
+    private final Set<Long> mSelectedIds = new HashSet<Long>();
+
+    /** Status filter: 0 = all, 1 = active (unfinished), 2 = done. */
+    private int mFilterState = 0;
+
+    /** The three filter tab views. */
+    private TextView mFilterAll;
+    private TextView mFilterActive;
+    private TextView mFilterDone;
+
+    /** Format of the pending export: "txt" or "md". */
+    private String mExportFormat = "txt";
 
     /**
      * onCreate is called when Android starts this Activity from scratch.
@@ -72,6 +141,11 @@ public class NotesList extends ListActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // Sets up the layout that contains the search box and the note list.
+        // It must be called before getListView(), otherwise ListActivity has no
+        // ListView to look for.
+        setContentView(R.layout.notes_list);
 
         // The user does not need to hold down the key to use menu shortcuts.
         setDefaultKeyMode(DEFAULT_KEYS_SHORTCUT);
@@ -96,18 +170,32 @@ public class NotesList extends ListActivity {
          */
         getListView().setOnCreateContextMenuListener(this);
 
-        /* Performs a managed query. The Activity handles closing and requerying the cursor
-         * when needed.
-         *
-         * Please see the introductory note about performing provider operations on the UI thread.
-         */
-        Cursor cursor = managedQuery(
-            getIntent().getData(),            // Use the default content URI for the provider.
-            PROJECTION,                       // Return the note ID and title for each note.
-            null,                             // No where clause, return all records.
-            null,                             // No where clause, therefore no where column values.
-            NotePad.Notes.DEFAULT_SORT_ORDER  // Use the default sort order.
-        );
+        // The search box that filters the list by title or note content.
+        mSearchInput = (EditText) findViewById(R.id.search_input);
+
+        // Status filter tabs: all / active / done.
+        mFilterAll = (TextView) findViewById(R.id.filter_all);
+        mFilterActive = (TextView) findViewById(R.id.filter_active);
+        mFilterDone = (TextView) findViewById(R.id.filter_done);
+        View.OnClickListener filterListener = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int id = v.getId();
+                if (id == R.id.filter_all) {
+                    mFilterState = 0;
+                } else if (id == R.id.filter_active) {
+                    mFilterState = 1;
+                } else {
+                    mFilterState = 2;
+                }
+                updateFilterTabs();
+                refreshList(mSearchInput.getText().toString());
+            }
+        };
+        mFilterAll.setOnClickListener(filterListener);
+        mFilterActive.setOnClickListener(filterListener);
+        mFilterDone.setOnClickListener(filterListener);
+        updateFilterTabs();
 
         /*
          * The following two arrays create a "map" between columns in the cursor and view IDs
@@ -117,25 +205,351 @@ public class NotesList extends ListActivity {
          * value will appear in the ListView.
          */
 
-        // The names of the cursor columns to display in the view, initialized to the title column
-        String[] dataColumns = { NotePad.Notes.COLUMN_NAME_TITLE } ;
+        // The cursor columns to display: the title, timestamp, to-do flag and content summary.
+        String[] dataColumns = {
+                NotePad.Notes.COLUMN_NAME_TITLE,
+                NotePad.Notes.COLUMN_NAME_MODIFICATION_DATE,
+                NotePad.Notes.COLUMN_NAME_DONE,
+                NotePad.Notes.COLUMN_NAME_NOTE
+        };
 
-        // The view IDs that will display the cursor columns, initialized to the TextView in
-        // noteslist_item.xml
-        int[] viewIDs = { android.R.id.text1 };
+        // The view IDs that will display the cursor columns: the title TextView,
+        // the timestamp TextView, the CheckBox and the summary TextView.
+        int[] viewIDs = { android.R.id.text1, android.R.id.text2, R.id.done_check, R.id.text3 };
+
+        // Performs the first query: an empty keyword means "show every note".
+        Cursor cursor = queryNotes("");
 
         // Creates the backing adapter for the ListView.
-        SimpleCursorAdapter adapter
-            = new SimpleCursorAdapter(
-                      this,                             // The Context for the ListView
-                      R.layout.noteslist_item,          // Points to the XML for a list item
-                      cursor,                           // The cursor to get items from
-                      dataColumns,
-                      viewIDs
-              );
+        mAdapter = new SimpleCursorAdapter(
+                this,                             // The Context for the ListView
+                R.layout.noteslist_item,          // Points to the XML for a list item
+                cursor,                           // The cursor to get items from
+                dataColumns,
+                viewIDs
+        ) {
+            @Override
+            public void bindView(View view, Context context, Cursor c) {
+                super.bindView(view, context, c);
+
+                long id = c.getLong(c.getColumnIndexOrThrow(NotePad.Notes._ID));
+                boolean done = c.getInt(COLUMN_INDEX_DONE) != 0;
+
+                // Finished notes are dimmed as a whole row; unfinished ones stay opaque.
+                view.setAlpha(done ? 0.45f : 1.0f);
+
+                // Highlight rows checked in multi-select mode.
+                if (mSelectMode && mSelectedIds.contains(id)) {
+                    view.setBackgroundColor(0x33888888);
+                } else {
+                    view.setBackgroundColor(0x00000000);
+                }
+            }
+        };
+
+        /*
+         * The timestamp column holds a raw long (System.currentTimeMillis()).
+         * Without a binder it would be shown as a meaningless number, so it is
+         * formatted here instead.
+         */
+        mAdapter.setViewBinder(new SimpleCursorAdapter.ViewBinder() {
+            @Override
+            public boolean setViewValue(View view, final Cursor c, int columnIndex) {
+                if (view.getId() == android.R.id.text2) {
+                    long millis = c.getLong(columnIndex);
+                    ((TextView) view).setText(mDateFormat.format(new Date(millis)));
+                    return true;   // value handled here, skip the default mapping
+                }
+
+                // The to-do flag: show the stored state, write the new state on tap.
+                if (view.getId() == R.id.done_check) {
+                    final CheckBox cb = (CheckBox) view;
+                    final long noteId = c.getLong(c.getColumnIndexOrThrow(NotePad.Notes._ID));
+                    final View root = (View) cb.getParent();
+
+                    cb.setChecked(c.getInt(columnIndex) != 0);
+                    cb.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            ContentValues values = new ContentValues();
+                            values.put(NotePad.Notes.COLUMN_NAME_DONE, cb.isChecked() ? 1 : 0);
+                            getContentResolver().update(
+                                    ContentUris.withAppendedId(getIntent().getData(), noteId),
+                                    values, null, null);
+
+                            // Brief row highlight as tap feedback, then restore.
+                            root.setBackgroundColor(0x33888888);
+                            root.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    root.setBackgroundColor(0x00000000);
+                                }
+                            }, 250);
+
+                            // The list uses a plain cursor, so notifyChange() alone does not
+                            // refresh it. Re-query so the title's strike-through keeps up.
+                            cb.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    refreshList(mSearchInput.getText().toString());
+                                }
+                            });
+                        }
+                    });
+                    return true;
+                }
+
+                // Finished notes get a strike-through so their state is visible.
+                if (view.getId() == android.R.id.text1) {
+                    boolean done = c.getInt(c.getColumnIndexOrThrow(NotePad.Notes.COLUMN_NAME_DONE)) != 0;
+                    TextView title = (TextView) view;
+                    String rawTitle = c.getString(columnIndex);
+                    String systemUntitled = getString(android.R.string.untitled);
+                    boolean noTitle = TextUtils.isEmpty(rawTitle) || systemUntitled.equals(rawTitle);
+                    title.setText(noTitle ? getString(R.string.untitled_title) : rawTitle);
+                    title.setPaintFlags(done
+                            ? (title.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG)
+                            : (title.getPaintFlags() & ~Paint.STRIKE_THRU_TEXT_FLAG));
+                    return true;
+                }
+
+                // The one-line content summary: first 20 characters of the note body.
+                if (view.getId() == R.id.text3) {
+                    ((TextView) view).setText(buildSummary(c.getString(COLUMN_INDEX_NOTE)));
+                    return true;
+                }
+
+                return false;
+            }
+        });
 
         // Sets the ListView's adapter to be the cursor adapter that was just created.
-        setListAdapter(adapter);
+        setListAdapter(mAdapter);
+
+        /*
+         * Re-queries as the user types, so the list narrows down to notes whose
+         * title or content contains the typed keyword.
+         */
+        mSearchInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                refreshList(s.toString());
+            }
+        });
+    }
+
+    /**
+     * Turns the note body into a one-line summary: all whitespace runs become a
+     * single space, and anything longer than 20 characters is truncated with an ellipsis.
+     */
+    private String buildSummary(String note) {
+        if (TextUtils.isEmpty(note)) {
+            return "";
+        }
+        String flat = note.replaceAll("\\s+", " ").trim();
+        if (flat.length() > 20) {
+            return flat.substring(0, 20) + "…";
+        }
+        return flat;
+    }
+
+    /**
+     * Queries the notes provider. When keyword is non-empty, only notes whose title
+     * or content contains the keyword are returned; otherwise every note is returned.
+     */
+    private Cursor queryNotes(String keyword) {
+        List<String> clauses = new ArrayList<String>();
+        List<String> args = new ArrayList<String>();
+
+        if (!TextUtils.isEmpty(keyword)) {
+            clauses.add("(" + NotePad.Notes.COLUMN_NAME_TITLE + " LIKE ? OR "
+                    + NotePad.Notes.COLUMN_NAME_NOTE + " LIKE ?)");
+            String pattern = "%" + keyword + "%";
+            args.add(pattern);
+            args.add(pattern);
+        }
+
+        // Status filter: 1 = unfinished, 2 = finished.
+        if (mFilterState == 1) {
+            clauses.add(NotePad.Notes.COLUMN_NAME_DONE + " = 0");
+        } else if (mFilterState == 2) {
+            clauses.add(NotePad.Notes.COLUMN_NAME_DONE + " = 1");
+        }
+
+        String selection = clauses.isEmpty() ? null : TextUtils.join(" AND ", clauses);
+        String[] selectionArgs = args.toArray(new String[0]);
+
+        return getContentResolver().query(
+                getIntent().getData(),
+                PROJECTION,
+                selection,
+                selectionArgs,
+                NotePad.Notes.DEFAULT_SORT_ORDER
+        );
+    }
+
+    /** Highlights the active filter tab and clears the others. */
+    private void updateFilterTabs() {
+        mFilterAll.setBackgroundColor(mFilterState == 0 ? 0x33888888 : 0x00000000);
+        mFilterActive.setBackgroundColor(mFilterState == 1 ? 0x33888888 : 0x00000000);
+        mFilterDone.setBackgroundColor(mFilterState == 2 ? 0x33888888 : 0x00000000);
+    }
+
+    /**
+     * Re-runs the query with the given keyword and hands the new cursor to the
+     * adapter. changeCursor() closes the previous cursor for us.
+     */
+    private void refreshList(String keyword) {
+        if (mAdapter == null) {
+            return;
+        }
+        mAdapter.changeCursor(queryNotes(keyword));
+    }
+
+    /** Enters multi-select mode for batch deletion. */
+    private void enterSelectMode() {
+        mSelectMode = true;
+        mSelectedIds.clear();
+        invalidateOptionsMenu();
+        mAdapter.notifyDataSetChanged();
+    }
+
+    /** Leaves multi-select mode without deleting anything. */
+    private void exitSelectMode() {
+        mSelectMode = false;
+        mSelectedIds.clear();
+        invalidateOptionsMenu();
+        if (mAdapter != null) {
+            mAdapter.notifyDataSetChanged();
+        }
+    }
+
+    /** Deletes every checked note, then leaves multi-select mode and refreshes the list. */
+    private void deleteSelected() {
+        for (Long id : mSelectedIds) {
+            getContentResolver().delete(
+                    ContentUris.withAppendedId(getIntent().getData(), id), null, null);
+        }
+        exitSelectMode();
+        refreshList(mSearchInput.getText().toString());
+    }
+
+    /**
+     * Notes added, edited or deleted in NoteEditor come back to this Activity
+     * without it being recreated, so the list is re-queried here to stay current.
+     */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mAdapter != null) {
+            refreshList(mSearchInput.getText().toString());
+        }
+    }
+
+    /**
+     * Receives the destination chosen in the system file picker and writes the note
+     * into it. The text stream comes straight from NotePadProvider's
+     * openTypedAssetFile() implementation, which produces "title\n\nnote".
+     */
+    /** Columns read when composing an exported file. */
+    private static final String[] EXPORT_PROJECTION = new String[] {
+            NotePad.Notes.COLUMN_NAME_TITLE,
+            NotePad.Notes.COLUMN_NAME_NOTE,
+            NotePad.Notes.COLUMN_NAME_CREATE_DATE,
+            NotePad.Notes.COLUMN_NAME_MODIFICATION_DATE,
+            NotePad.Notes.COLUMN_NAME_DONE
+    };
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        if (requestCode != REQUEST_EXPORT || resultCode != RESULT_OK
+                || data == null || data.getData() == null || mExportNoteUri == null) {
+            return;
+        }
+
+        Cursor exportCursor = null;
+        OutputStream out = null;
+        try {
+            exportCursor = getContentResolver().query(
+                    mExportNoteUri, EXPORT_PROJECTION, null, null, null);
+            if (exportCursor == null || !exportCursor.moveToFirst()) {
+                throw new IOException("笔记不存在或已被删除");
+            }
+
+            String content = buildExportContent(exportCursor, mExportFormat);
+            out = getContentResolver().openOutputStream(data.getData());
+            out.write(content.getBytes("UTF-8"));
+
+            Toast.makeText(this,
+                    getString(R.string.export_success, mExportFileName),
+                    Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Log.e(TAG, "export failed", e);
+            String reason = e.getMessage() == null ? "未知错误" : e.getMessage();
+            Toast.makeText(this,
+                    getString(R.string.export_fail, reason),
+                    Toast.LENGTH_LONG).show();
+        } finally {
+            if (exportCursor != null) {
+                exportCursor.close();
+            }
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Builds the exported text from the note row. The TXT format uses plain
+     * lines; the Markdown format prefixes the title with "#" and lists the
+     * metadata as bullet items.
+     */
+    private String buildExportContent(Cursor c, String format) {
+        String title = c.getString(0);
+        String note = c.getString(1);
+        long created = c.getLong(2);
+        long modified = c.getLong(3);
+        boolean done = c.getInt(4) != 0;
+
+        if (TextUtils.isEmpty(title)) {
+            title = "untitled";
+        }
+        if (note == null) {
+            note = "";
+        }
+
+        String state = getString(done ? R.string.state_done : R.string.state_active);
+        String createdStr = mDateFormat.format(new Date(created));
+        String modifiedStr = mDateFormat.format(new Date(modified));
+
+        StringBuilder sb = new StringBuilder();
+        if ("md".equals(format)) {
+            sb.append("# ").append(title).append("\n\n");
+            sb.append("- 状态：").append(state).append("\n");
+            sb.append("- 创建：").append(createdStr).append("\n");
+            sb.append("- 修改：").append(modifiedStr).append("\n\n");
+            sb.append(note);
+        } else {
+            sb.append(title).append("\n\n");
+            sb.append("状态：").append(state).append("\n");
+            sb.append("创建：").append(createdStr).append("\n");
+            sb.append("修改：").append(modifiedStr).append("\n\n");
+            sb.append(note);
+        }
+        return sb.toString();
     }
 
     /**
@@ -172,6 +586,20 @@ public class NotesList extends ListActivity {
     @Override
     public boolean onPrepareOptionsMenu(Menu menu) {
         super.onPrepareOptionsMenu(menu);
+
+        // Toggle menu items between normal and multi-select modes.
+        MenuItem batchItem = menu.findItem(R.id.menu_batch_delete);
+        MenuItem deleteSel = menu.findItem(R.id.menu_delete_selected);
+        MenuItem cancelSel = menu.findItem(R.id.menu_cancel_select);
+        batchItem.setVisible(!mSelectMode);
+        deleteSel.setVisible(mSelectMode);
+        cancelSel.setVisible(mSelectMode);
+        menu.findItem(R.id.menu_add).setVisible(!mSelectMode);
+        menu.findItem(R.id.menu_paste).setVisible(!mSelectMode);
+        if (mSelectMode) {
+            deleteSel.setTitle(getString(R.string.menu_delete_selected, mSelectedIds.size()));
+            deleteSel.setEnabled(!mSelectedIds.isEmpty());
+        }
 
         // The paste menu item is enabled if there is data on the clipboard.
         ClipboardManager clipboard = (ClipboardManager)
@@ -279,6 +707,15 @@ public class NotesList extends ListActivity {
              */
             startActivity(new Intent(Intent.ACTION_PASTE, getIntent().getData()));
             return true;
+        } else if (item.getItemId() == R.id.menu_batch_delete) {
+            enterSelectMode();
+            return true;
+        } else if (item.getItemId() == R.id.menu_cancel_select) {
+            exitSelectMode();
+            return true;
+        } else if (item.getItemId() == R.id.menu_delete_selected) {
+            deleteSelected();
+            return true;
         }
         return super.onOptionsItemSelected(item);
     }
@@ -298,6 +735,11 @@ public class NotesList extends ListActivity {
      */
     @Override
     public void onCreateContextMenu(ContextMenu menu, View view, ContextMenuInfo menuInfo) {
+
+        // Long-press menu is suppressed while in multi-select mode.
+        if (mSelectMode) {
+            return;
+        }
 
         // The data from the menu item.
         AdapterView.AdapterContextMenuInfo info;
@@ -423,6 +865,33 @@ public class NotesList extends ListActivity {
 
             // Returns to the caller and skips further processing.
             return true;
+        } else if (id == R.id.context_export_txt || id == R.id.context_export_md) {
+            /*
+             * Exports the selected note as a .txt or .md file. The system's
+             * "create document" picker lets the user choose the destination,
+             * which means no storage permission is needed at all.
+             */
+            mExportNoteUri = noteUri;
+            mExportFormat = (id == R.id.context_export_md) ? "md" : "txt";
+
+            Cursor cursor = (Cursor) getListAdapter().getItem(info.position);
+            String title = cursor == null ? "" : cursor.getString(COLUMN_INDEX_TITLE);
+            if (TextUtils.isEmpty(title)) {
+                title = "untitled";
+            }
+            // Characters that are not allowed in a file name are replaced.
+            String safeTitle = title.replaceAll("[/\\\\:*?\"<>|]", "_");
+            String extension = mExportFormat.equals("md") ? ".md" : ".txt";
+            mExportFileName = safeTitle + extension;
+
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            // Markdown uses its own MIME type so the system does not append
+            // a ".txt" extension on top of the ".md" name.
+            intent.setType(mExportFormat.equals("md") ? "text/markdown" : "text/plain");
+            intent.putExtra(Intent.EXTRA_TITLE, mExportFileName);
+            startActivityForResult(intent, REQUEST_EXPORT);
+            return true;
         }
         return super.onContextItemSelected(item);
     }
@@ -440,6 +909,18 @@ public class NotesList extends ListActivity {
      */
     @Override
     protected void onListItemClick(ListView l, View v, int position, long id) {
+
+        // In multi-select mode, a row tap checks/unchecks it instead of opening it.
+        if (mSelectMode) {
+            if (mSelectedIds.contains(id)) {
+                mSelectedIds.remove(id);
+            } else {
+                mSelectedIds.add(id);
+            }
+            mAdapter.notifyDataSetChanged();
+            invalidateOptionsMenu();
+            return;
+        }
 
         // Constructs a new URI from the incoming URI and the row ID
         Uri uri = ContentUris.withAppendedId(getIntent().getData(), id);

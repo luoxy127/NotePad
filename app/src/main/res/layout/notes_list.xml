@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 笔记列表界面：顶部搜索框 + 下方笔记列表 -->
+
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical" >
+
+    <EditText
+        android:id="@+id/search_input"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_margin="6dip"
+        android:hint="@string/search_hint"
+        android:textColor="#FF000000"
+        android:textColorHint="#FF666666"
+        android:singleLine="true"
+        android:inputType="text"
+        android:imeOptions="actionSearch"
+        android:background="@drawable/search_box_bg"
+        android:drawableLeft="@android:drawable/ic_menu_search"
+        android:drawablePadding="8dp" />
+
+    <!-- 待办状态筛选：全部 / 未完成 / 已完成 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingLeft="6dip"
+        android:paddingRight="6dip">
+
+        <TextView
+            android:id="@+id/filter_all"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:padding="8dip"
+            android:gravity="center"
+            android:textSize="14sp"
+            android:text="@string/filter_all" />
+
+        <TextView
+            android:id="@+id/filter_active"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:padding="8dip"
+            android:gravity="center"
+            android:textSize="14sp"
+            android:text="@string/filter_active" />
+
+        <TextView
+            android:id="@+id/filter_done"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:padding="8dip"
+            android:gravity="center"
+            android:textSize="14sp"
+            android:text="@string/filter_done" />
+    </LinearLayout>
+
+    <!-- ListActivity 通过 @android:id/list 找到这个列表 -->
+    <ListView
+        android:id="@android:id/list"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+</LinearLayout>

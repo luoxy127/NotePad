@@ -4,6 +4,10 @@
           android:title="@string/menu_open" />
     <item android:id="@+id/context_copy"
           android:title="@string/menu_copy" />
+    <item android:id="@+id/context_export_txt"
+          android:title="@string/menu_export_txt" />
+    <item android:id="@+id/context_export_md"
+          android:title="@string/menu_export_md" />
     <item android:id="@+id/context_delete"
           android:title="@string/menu_delete" />
 </menu>

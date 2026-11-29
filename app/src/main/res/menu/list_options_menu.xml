@@ -12,4 +12,20 @@
           android:icon="@drawable/ic_menu_compose"
           android:title="@string/menu_paste"
           android:alphabeticShortcut='p' />
+
+    <!-- 进入批量删除的多选模式（非选择模式下显示） -->
+    <item android:id="@+id/menu_batch_delete"
+          android:icon="@drawable/ic_menu_delete"
+          android:title="@string/menu_batch_delete"
+          android:alphabeticShortcut='b' />
+
+    <!-- 选择模式下：删除已勾选的笔记 -->
+    <item android:id="@+id/menu_delete_selected"
+          android:icon="@drawable/ic_menu_delete"
+          android:title="@string/menu_delete_selected"
+          android:showAsAction="always" />
+
+    <!-- 选择模式下：退出多选，不删除 -->
+    <item android:id="@+id/menu_cancel_select"
+          android:title="@string/menu_cancel_select" />
 </menu>

@@ -62,7 +62,8 @@ public class NoteEditor extends Activity {
         new String[] {
             NotePad.Notes._ID,
             NotePad.Notes.COLUMN_NAME_TITLE,
-            NotePad.Notes.COLUMN_NAME_NOTE
+            NotePad.Notes.COLUMN_NAME_NOTE,
+            NotePad.Notes.COLUMN_NAME_DONE
     };
 
     // A label for the saved state of the activity
@@ -78,7 +79,11 @@ public class NoteEditor extends Activity {
     private Uri mUri;
     private Cursor mCursor;
     private EditText mText;
+    private EditText mTitle;
     private String mOriginalContent;
+
+    /** Whether the open note is marked as finished (0/1). */
+    private int mDone = 0;
 
     /**
      * Defines a custom EditText View that draws lines between each line of text that is displayed.
@@ -229,6 +234,7 @@ public class NoteEditor extends Activity {
 
         // Gets a handle to the EditText in the the layout.
         mText = (EditText) findViewById(R.id.note);
+        mTitle = (EditText) findViewById(R.id.title_edit);
 
         /*
          * If this Activity had stopped previously, its state was written the ORIGINAL_CONTENT
@@ -266,6 +272,10 @@ public class NoteEditor extends Activity {
              */
             mCursor.moveToFirst();
 
+            // Read the saved to-do state.
+            int colDoneIndex = mCursor.getColumnIndex(NotePad.Notes.COLUMN_NAME_DONE);
+            mDone = mCursor.isNull(colDoneIndex) ? 0 : mCursor.getInt(colDoneIndex);
+
             // Modifies the window title for the Activity according to the current Activity state.
             if (mState == STATE_EDIT) {
                 // Set the title of the Activity to include the note title
@@ -274,9 +284,14 @@ public class NoteEditor extends Activity {
                 Resources res = getResources();
                 String text = String.format(res.getString(R.string.title_edit), title);
                 setTitle(text);
+
+                // Fill the in-page title field; the system's default "Untitled" shows as empty.
+                String systemUntitled = getString(android.R.string.untitled);
+                mTitle.setText(systemUntitled.equals(title) ? "" : title);
             // Sets the title to "create" for inserts
             } else if (mState == STATE_INSERT) {
                 setTitle(getText(R.string.title_create));
+                mTitle.setText("");
             }
 
             /*
@@ -368,11 +383,11 @@ public class NoteEditor extends Activity {
                  */
             } else if (mState == STATE_EDIT) {
                 // Creates a map to contain the new values for the columns
-                updateNote(text, null);
+                updateNote(text, mTitle.getText().toString());
             } else if (mState == STATE_INSERT) {
-                updateNote(text, text);
+                updateNote(text, mTitle.getText().toString());
                 mState = STATE_EDIT;
-          }
+            }
         }
     }
 
@@ -419,6 +434,17 @@ public class NoteEditor extends Activity {
         } else {
             menu.findItem(R.id.menu_revert).setVisible(true);
         }
+
+        // The to-do toggle only applies to an existing note.
+        MenuItem toggleDone = menu.findItem(R.id.menu_toggle_done);
+        if (mState == STATE_INSERT) {
+            toggleDone.setVisible(false);
+        } else {
+            toggleDone.setVisible(true);
+            toggleDone.setTitle(mDone == 1
+                    ? R.string.menu_toggle_done_undo
+                    : R.string.menu_toggle_done);
+        }
         return super.onPrepareOptionsMenu(menu);
     }
 
@@ -437,13 +463,19 @@ public class NoteEditor extends Activity {
         int id = item.getItemId();
         if(id== R.id.menu_save) {
             String text = mText.getText().toString();
-            updateNote(text, null);
+            updateNote(text, mTitle.getText().toString());
             finish();
         } else if (id == R.id.menu_delete) {
             deleteNote();
             finish();
         } else if (id == R.id.menu_revert) {
             cancelNote();
+        } else if (id == R.id.menu_toggle_done) {
+            mDone = (mDone == 1) ? 0 : 1;
+            ContentValues values = new ContentValues();
+            values.put(NotePad.Notes.COLUMN_NAME_DONE, mDone);
+            getContentResolver().update(mUri, values, null, null);
+            invalidateOptionsMenu();
         }
         return super.onOptionsItemSelected(item);
     }
@@ -526,34 +558,22 @@ public class NoteEditor extends Activity {
         ContentValues values = new ContentValues();
         values.put(NotePad.Notes.COLUMN_NAME_MODIFICATION_DATE, System.currentTimeMillis());
 
-        // If the action is to insert a new note, this creates an initial title for it.
-        if (mState == STATE_INSERT) {
+        String trimmedTitle = title == null ? "" : title.trim();
 
-            // If no title was provided as an argument, create one from the note text.
-            if (title == null) {
-  
-                // Get the note's length
-                int length = text.length();
-
-                // Sets the title by getting a substring of the text that is 31 characters long
-                // or the number of characters in the note plus one, whichever is smaller.
-                title = text.substring(0, Math.min(30, length));
-  
-                // If the resulting length is more than 30 characters, chops off any
-                // trailing spaces
-                if (length > 30) {
-                    int lastSpace = title.lastIndexOf(' ');
-                    if (lastSpace > 0) {
-                        title = title.substring(0, lastSpace);
-                    }
+        // For a brand-new note with an empty title, fall back to the opening
+        // of the body text as the initial title (original sample behavior).
+        if (mState == STATE_INSERT && trimmedTitle.isEmpty()) {
+            int length = text.length();
+            trimmedTitle = text.substring(0, Math.min(30, length));
+            if (length > 30) {
+                int lastSpace = trimmedTitle.lastIndexOf(' ');
+                if (lastSpace > 0) {
+                    trimmedTitle = trimmedTitle.substring(0, lastSpace);
                 }
             }
-            // In the values map, sets the value of the title
-            values.put(NotePad.Notes.COLUMN_NAME_TITLE, title);
-        } else if (title != null) {
-            // In the values map, sets the value of the title
-            values.put(NotePad.Notes.COLUMN_NAME_TITLE, title);
         }
+
+        values.put(NotePad.Notes.COLUMN_NAME_TITLE, trimmedTitle);
 
         // This puts the desired notes text into the map.
         values.put(NotePad.Notes.COLUMN_NAME_NOTE, text);
